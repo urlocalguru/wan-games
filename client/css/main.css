@@ -142,6 +142,27 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .auth-form         { display: none; }
 .auth-form.active  { display: block; }
 
+/* ── OAuth sign-in ────────────────────────────────────────────────────────── */
+
+.oauth-section { margin-top: 20px; }
+
+.oauth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+.oauth-divider::before,
+.oauth-divider::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--border);
+}
+
+.oauth-buttons { display: flex; flex-direction: column; gap: 10px; }
+
 /* ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ──
    LOBBY SCREEN
 ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── ── */

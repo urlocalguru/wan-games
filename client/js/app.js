@@ -9,6 +9,79 @@
 
 (async function init() {
 
+  // ── OAuth return ───────────────────────────────────────────────────────────
+  // The provider callback redirects to /#token=<jwt> on success or
+  // /#oauth_error=<code> on failure.  Handle it before silent re-auth so a
+  // fresh OAuth login is picked up immediately, and strip the fragment so
+  // the token never lingers in the URL (and a refresh doesn't replay it).
+  const hashParams = new URLSearchParams(window.location.hash.slice(1));
+  const oauthToken = hashParams.get('token');
+  const oauthError = hashParams.get('oauth_error');
+  if (oauthToken) API.setToken(oauthToken);
+  if (oauthToken || oauthError) {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+  }
+
+  // ── OAuth sign-in helpers ──────────────────────────────────────────────────
+  // (Defined before silent re-auth because showOAuthError is called from
+  // the re-auth branches below.)
+
+  const OAUTH_ERROR_MESSAGES = {
+    state_mismatch: 'Sign-in was interrupted (state mismatch). Please try again.',
+    missing_code: 'Sign-in was interrupted (missing code). Please try again.',
+    token_exchange_failed: 'Could not complete sign-in with the provider. Please try again.',
+    oauth_failed: 'Sign-in failed. Please try again.',
+    account_create_failed: 'Could not create your account. Please try again.',
+  };
+
+  function showOAuthError(code) {
+    const el = document.getElementById('oauth-error');
+    if (!el) return;
+    const friendly = OAUTH_ERROR_MESSAGES[code] ||
+      (code && code.startsWith('provider_')
+        ? 'Sign-in was cancelled or denied at the provider.'
+        : 'Sign-in failed. Please try again.');
+    el.textContent = friendly;
+    const section = document.getElementById('oauth-section');
+    if (section) section.style.display = '';
+  }
+
+  async function renderOAuthButtons() {
+    let providers = [];
+    try {
+      const data = await API.getAuthProviders();
+      providers = data.providers || [];
+    } catch {
+      providers = [];
+    }
+    const section = document.getElementById('oauth-section');
+    const container = document.getElementById('oauth-buttons');
+    if (!section || !container) return;
+    // Keep the section visible if an OAuth error is already showing, even
+    // when no provider is configured (the error explains what happened).
+    const errorEl = document.getElementById('oauth-error');
+    if (!providers.length && !errorEl?.textContent) {
+      section.style.display = 'none';
+      return;
+    }
+    container.innerHTML = '';
+    for (const p of providers) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-outline btn-full oauth-btn';
+      btn.textContent = `Continue with ${p.label}`;
+      btn.addEventListener('click', () => {
+        window.location.href = `/api/auth/${encodeURIComponent(p.name)}`;
+      });
+      container.appendChild(btn);
+    }
+    section.style.display = '';
+  }
+
+  // Populate the OAuth buttons on the auth screen (fire-and-forget; the
+  // section stays hidden when no provider is configured).
+  renderOAuthButtons();
+
   // ── attempt silent re-auth from stored token ──────────────────────────────
 
   const token = API.getToken();
@@ -21,9 +94,11 @@
     } catch {
       API.clearToken();
       UIManager.showScreen('auth-screen');
+      if (oauthError) showOAuthError(oauthError);
     }
   } else {
     UIManager.showScreen('auth-screen');
+    if (oauthError) showOAuthError(oauthError);
   }
 
   // Refresh the lobby game list whenever the server broadcasts a change

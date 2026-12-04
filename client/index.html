@@ -48,6 +48,14 @@
       <div class="form-error" id="register-error"></div>
       <button type="submit" class="btn btn-primary btn-full">Create Account</button>
     </form>
+
+    <!-- OAuth sign-in — the buttons are rendered by app.js from
+         GET /api/auth/providers, so only configured providers appear. -->
+    <div class="oauth-section" id="oauth-section" style="display:none">
+      <div class="oauth-divider"><span>or continue with</span></div>
+      <div class="oauth-buttons" id="oauth-buttons"></div>
+      <div class="form-error" id="oauth-error"></div>
+    </div>
   </div>
 </div>
 

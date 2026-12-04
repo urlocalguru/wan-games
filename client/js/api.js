@@ -79,6 +79,10 @@ const API = (() => {
     return get('/api/auth/me');
   }
 
+  async function getAuthProviders() {
+    return get('/api/auth/providers');
+  }
+
   // ── games ──────────────────────────────────────────────────────────────────
 
   async function listGames() {
@@ -139,7 +143,7 @@ const API = (() => {
 
   return {
     getToken, setToken, clearToken,
-    register, login, logout, getMe,
+        register, login, logout, getMe, getAuthProviders,
     listGames, listSavedGames, listMyActiveGames, deleteGame,
     createGame, joinGame, getGame, startGame, saveGame,
     getGameTypes, getGameTypeConfig, getDefaultConfig, getGameTypeHelp,
