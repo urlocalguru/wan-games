@@ -39,7 +39,14 @@ function parseCookies(req) {
     if (idx === -1) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      // Malformed percent-encoding — skip the pair.  Throwing here would take
+      // the process down: this router's callback handler is async and Express 4
+      // does not forward rejected promises to the error handler.
+    }
   }
   return out;
 }
@@ -96,8 +103,6 @@ router.get('/:provider/callback', async (req, res) => {
     return res.status(404).json({ error: 'OAuth provider not configured' });
   }
 
-  const cookies = parseCookies(req);
-  const expectedState = cookies[STATE_COOKIE];
   const { code, state, error } = req.query;
 
   if (error) {
@@ -106,11 +111,14 @@ router.get('/:provider/callback', async (req, res) => {
   if (!code || typeof code !== 'string') {
     return errorRedirect(req, res, 'missing_code');
   }
-  if (!state || !expectedState || state !== expectedState) {
-    return errorRedirect(req, res, 'state_mismatch');
-  }
 
   try {
+    const cookies = parseCookies(req);
+    const expectedState = cookies[STATE_COOKIE];
+    if (!state || !expectedState || state !== expectedState) {
+      return errorRedirect(req, res, 'state_mismatch');
+    }
+
     const tokens = await oauth.exchangeCode(provider, req, code);
     if (!tokens || !tokens.access_token) {
       return errorRedirect(req, res, 'token_exchange_failed');

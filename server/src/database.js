@@ -75,6 +75,11 @@ db.exec(`
 // Databases created before OAuth have password_hash NOT NULL.  Rebuild the
 // table without the constraint, preserving every row.  Runs once; afterwards
 // the PRAGMA check is a no-op and this block does nothing.
+//
+// Build the replacement under a temporary name and rename it into place LAST:
+// renaming the old table aside would make SQLite rewrite the REFERENCES clauses
+// in games/game_players to point at the renamed table (PRAGMA foreign_keys = OFF
+// does not prevent that), leaving them pointing at a table that no longer exists.
 {
   const cols = db.prepare('PRAGMA table_info(users)').all();
   const hashCol = cols.find((c) => c.name === 'password_hash');
@@ -83,16 +88,17 @@ db.exec(`
     try {
       db.exec(`
         BEGIN;
-        ALTER TABLE users RENAME TO users_old;
-        CREATE TABLE users (
+        DROP TABLE IF EXISTS users_new;
+        CREATE TABLE users_new (
           id            TEXT    PRIMARY KEY,
           username      TEXT    UNIQUE NOT NULL,
           password_hash TEXT,
           created_at    INTEGER NOT NULL
         );
-        INSERT INTO users (id, username, password_hash, created_at)
-          SELECT id, username, password_hash, created_at FROM users_old;
-        DROP TABLE users_old;
+        INSERT INTO users_new (id, username, password_hash, created_at)
+          SELECT id, username, password_hash, created_at FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_new RENAME TO users;
         COMMIT;
       `);
     } catch (err) {
