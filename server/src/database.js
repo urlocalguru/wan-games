@@ -69,6 +69,19 @@ db.exec(`
     created_at       INTEGER NOT NULL,
     UNIQUE (provider, provider_user_id)
   );
+
+  -- Credentials encrypted with AES-256-GCM by src/credential-store.js.
+  -- setting_key doubles as the AES-GCM additional authenticated data, so a
+  -- ciphertext cannot be moved to a different setting without failing to
+  -- decrypt.  key_version records which SECRET_STORE_KEY_VERSION wrote it.
+  CREATE TABLE IF NOT EXISTS encrypted_settings (
+    setting_key TEXT    PRIMARY KEY,
+    key_version INTEGER NOT NULL,
+    iv          BLOB    NOT NULL,
+    auth_tag    BLOB    NOT NULL,
+    ciphertext  BLOB    NOT NULL,
+    updated_at  INTEGER NOT NULL
+  );
 `);
 
 // ── migrate users.password_hash to nullable (OAuth users have no password) ───
@@ -134,6 +147,23 @@ const stmts = {
   ),
   insertOAuthAccount: db.prepare(
     'INSERT INTO oauth_accounts (user_id, provider, provider_user_id, created_at) VALUES (?, ?, ?, ?)',
+  ),
+
+  // Encrypted settings (see credential-store.js)
+  getEncryptedSetting: db.prepare('SELECT * FROM encrypted_settings WHERE setting_key = ?'),
+  upsertEncryptedSetting: db.prepare(`
+    INSERT INTO encrypted_settings (setting_key, key_version, iv, auth_tag, ciphertext, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(setting_key) DO UPDATE SET
+      key_version = excluded.key_version,
+      iv          = excluded.iv,
+      auth_tag    = excluded.auth_tag,
+      ciphertext  = excluded.ciphertext,
+      updated_at  = excluded.updated_at
+  `),
+  deleteEncryptedSetting: db.prepare('DELETE FROM encrypted_settings WHERE setting_key = ?'),
+  listEncryptedSettingKeys: db.prepare(
+    'SELECT setting_key FROM encrypted_settings ORDER BY setting_key',
   ),
 
   // Games
@@ -227,6 +257,24 @@ module.exports = {
 
   linkOAuthAccount(userId, provider, providerUserId) {
     stmts.insertOAuthAccount.run(userId, provider, providerUserId, Date.now());
+  },
+
+  // ── encrypted settings ──
+
+  getEncryptedSetting(name) {
+    return stmts.getEncryptedSetting.get(name) || null;
+  },
+
+  saveEncryptedSetting(name, keyVersion, iv, authTag, ciphertext) {
+    stmts.upsertEncryptedSetting.run(name, keyVersion, iv, authTag, ciphertext, Date.now());
+  },
+
+  deleteEncryptedSetting(name) {
+    stmts.deleteEncryptedSetting.run(name);
+  },
+
+  listEncryptedSettingKeys() {
+    return stmts.listEncryptedSettingKeys.all().map((row) => row.setting_key);
   },
 
   // ── games ──

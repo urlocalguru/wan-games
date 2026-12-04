@@ -23,6 +23,7 @@ const { v4: uuidv4 } = require('uuid');
 const auth = require('../auth');
 const database = require('../database');
 const oauth = require('../oauth');
+const { CredentialStoreError } = require('../credential-store');
 
 const router = express.Router();
 
@@ -77,88 +78,124 @@ function errorRedirect(req, res, code) {
   return res.redirect(`/#oauth_error=${encodeURIComponent(code)}`);
 }
 
+// Public wording for a credential-store fault: clear about the state of the
+// feature without echoing key material or decryption detail to the caller.
+const CREDENTIAL_STORE_UNAVAILABLE =
+  'OAuth sign-in is unavailable: the stored provider credentials could not be decrypted on the ' +
+  'server. Check SECRET_STORE_KEY and restart.';
+
+/**
+ * Wrap a handler so a credential-store failure becomes a JSON 503 instead of
+ * Express's HTML 500.  The callback handler is async and Express 4 does not
+ * catch rejected promises, so without this the throw would become an unhandled
+ * rejection and terminate the process.
+ */
+function withCredentialErrors(handler) {
+  return async (req, res, next) => {
+    try {
+      await handler(req, res, next);
+    } catch (err) {
+      if (err instanceof CredentialStoreError) {
+        console.error(`[oauth] credential store unavailable: ${err.message}`);
+        res.status(503).json({ error: CREDENTIAL_STORE_UNAVAILABLE });
+        return;
+      }
+      next(err);
+    }
+  };
+}
+
 // ── GET /api/auth/providers ─────────────────────────────────────────────────
 
-router.get('/providers', (_req, res) => {
-  res.json({ providers: oauth.getConfiguredProviders() });
-});
+router.get(
+  '/providers',
+  withCredentialErrors((_req, res) => {
+    res.json({ providers: oauth.getConfiguredProviders() });
+  }),
+);
 
 // ── GET /api/auth/:provider ─────────────────────────────────────────────────
 
-router.get('/:provider', (req, res) => {
-  const provider = oauth.getProvider(req.params.provider);
-  if (!provider) {
-    return res.status(404).json({ error: 'OAuth provider not configured' });
-  }
-  const state = oauth.generateState();
-  setStateCookie(req, res, state);
-  return res.redirect(oauth.buildAuthorizeUrl(provider, req, state));
-});
+router.get(
+  '/:provider',
+  withCredentialErrors((req, res) => {
+    const provider = oauth.getProvider(req.params.provider);
+    if (!provider) {
+      return res.status(404).json({ error: 'OAuth provider not configured' });
+    }
+    const state = oauth.generateState();
+    setStateCookie(req, res, state);
+    return res.redirect(oauth.buildAuthorizeUrl(provider, req, state));
+  }),
+);
 
 // ── GET /api/auth/:provider/callback ───────────────────────────────────────
 
-router.get('/:provider/callback', async (req, res) => {
-  const provider = oauth.getProvider(req.params.provider);
-  if (!provider) {
-    return res.status(404).json({ error: 'OAuth provider not configured' });
-  }
-
-  const { code, state, error } = req.query;
-
-  if (error) {
-    return errorRedirect(req, res, `provider_${String(error).slice(0, 64)}`);
-  }
-  if (!code || typeof code !== 'string') {
-    return errorRedirect(req, res, 'missing_code');
-  }
-
-  try {
-    const cookies = parseCookies(req);
-    const expectedState = cookies[STATE_COOKIE];
-    if (!state || !expectedState || state !== expectedState) {
-      return errorRedirect(req, res, 'state_mismatch');
+router.get(
+  '/:provider/callback',
+  withCredentialErrors(async (req, res) => {
+    const provider = oauth.getProvider(req.params.provider);
+    if (!provider) {
+      return res.status(404).json({ error: 'OAuth provider not configured' });
     }
 
-    const tokens = await oauth.exchangeCode(provider, req, code);
-    if (!tokens || !tokens.access_token) {
-      return errorRedirect(req, res, 'token_exchange_failed');
-    }
-    const profile = await oauth.fetchProfile(provider, tokens.access_token);
+    const { code, state, error } = req.query;
 
-    // Find-or-create: an existing linked account signs in as that user;
-    // a new provider identity creates a user (null password — OAuth only)
-    // and links the account.
-    let user = database.getUserByOAuth(provider.name, profile.providerUserId);
-    if (!user) {
-      const username = oauth.deriveUsername(profile.displayName, (name) =>
-        Boolean(database.getUserByUsername(name)),
-      );
-      const id = uuidv4();
-      try {
-        database.createUser(id, username, null);
-        database.linkOAuthAccount(id, provider.name, profile.providerUserId);
-        user = { id, username };
-      } catch (dbErr) {
-        if (dbErr.code === 'SQLITE_CONSTRAINT_UNIQUE') {
-          // Lost a race (the identity was linked, or the derived username
-          // was taken, between the check and the insert).  Re-read once.
-          user = database.getUserByOAuth(provider.name, profile.providerUserId);
-          if (!user) return errorRedirect(req, res, 'account_create_failed');
-        } else {
-          throw dbErr;
+    if (error) {
+      return errorRedirect(req, res, `provider_${String(error).slice(0, 64)}`);
+    }
+    if (!code || typeof code !== 'string') {
+      return errorRedirect(req, res, 'missing_code');
+    }
+
+    try {
+      const cookies = parseCookies(req);
+      const expectedState = cookies[STATE_COOKIE];
+      if (!state || !expectedState || state !== expectedState) {
+        return errorRedirect(req, res, 'state_mismatch');
+      }
+
+      const tokens = await oauth.exchangeCode(provider, req, code);
+      if (!tokens || !tokens.access_token) {
+        return errorRedirect(req, res, 'token_exchange_failed');
+      }
+      const profile = await oauth.fetchProfile(provider, tokens.access_token);
+
+      // Find-or-create: an existing linked account signs in as that user;
+      // a new provider identity creates a user (null password — OAuth only)
+      // and links the account.
+      let user = database.getUserByOAuth(provider.name, profile.providerUserId);
+      if (!user) {
+        const username = oauth.deriveUsername(profile.displayName, (name) =>
+          Boolean(database.getUserByUsername(name)),
+        );
+        const id = uuidv4();
+        try {
+          database.createUser(id, username, null);
+          database.linkOAuthAccount(id, provider.name, profile.providerUserId);
+          user = { id, username };
+        } catch (dbErr) {
+          if (dbErr.code === 'SQLITE_CONSTRAINT_UNIQUE') {
+            // Lost a race (the identity was linked, or the derived username
+            // was taken, between the check and the insert).  Re-read once.
+            user = database.getUserByOAuth(provider.name, profile.providerUserId);
+            if (!user) return errorRedirect(req, res, 'account_create_failed');
+          } else {
+            throw dbErr;
+          }
         }
       }
-    }
 
-    const token = auth.generateToken({ id: user.id, username: user.username });
-    clearStateCookie(req, res);
-    // Fragment, not a query param: the token never reaches the server or
-    // proxy logs on the redirect.
-    return res.redirect(`/#token=${encodeURIComponent(token)}`);
-  } catch (err) {
-    console.error(`[oauth] ${provider.name} callback error:`, err);
-    return errorRedirect(req, res, 'oauth_failed');
-  }
-});
+      const token = auth.generateToken({ id: user.id, username: user.username });
+      clearStateCookie(req, res);
+      // Fragment, not a query param: the token never reaches the server or
+      // proxy logs on the redirect.
+      return res.redirect(`/#token=${encodeURIComponent(token)}`);
+    } catch (err) {
+      console.error(`[oauth] ${provider.name} callback error:`, err);
+      return errorRedirect(req, res, 'oauth_failed');
+    }
+  }),
+);
 
 module.exports = router;

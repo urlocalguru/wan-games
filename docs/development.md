@@ -16,6 +16,10 @@ All of these can live in `.env` at the repo root.  The `npm run dev` and `npm st
 | `HOST` | `0.0.0.0` | Bind address; set to `127.0.0.1` to refuse LAN connections |
 | `JWT_SECRET` | *(server refuses to start without one)* | JWT signing secret |
 | `JWT_EXPIRES` | `7d` | JWT token lifetime |
+| `PUBLIC_URL` | *(request protocol and host)* | Public origin used in OAuth redirect URIs; required behind a reverse proxy |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | *(unset)* | Google OAuth credentials; credentials saved in the encrypted store take precedence |
+| `SECRET_STORE_KEY` | *(unset)* | 32-byte hex or base64 key encrypting credentials kept in SQLite |
+| `SECRET_STORE_KEY_VERSION` | `1` | Key version recorded with newly stored credentials |
 | `NODE_ENV` | *(unset)* | Set to `development` to suppress the "bound to all interfaces" startup warning |
 
 ## Changing the port

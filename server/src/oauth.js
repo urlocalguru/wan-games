@@ -8,9 +8,12 @@
  * Only Google is wired up in this first pass.  Twitch and Discord are
  * added later as entries in PROVIDERS (plus a login button and docs).
  *
- * Only providers whose CLIENT_ID and CLIENT_SECRET are set are enabled.
- * Env vars are read lazily (per call) so the /api/auth/providers endpoint
- * always reflects the current configuration and tests can set/unset them.
+ * Only providers whose client id and secret are available are enabled.
+ * Credentials come from the encrypted store (credential-store.js) first, then
+ * from <PROVIDER>_CLIENT_ID / <PROVIDER>_CLIENT_SECRET environment variables.
+ * Both are read lazily (per call) so /api/auth/providers always reflects the
+ * current configuration, a credential saved at runtime applies without a
+ * restart, and tests can change either.
  *
  * Redirect base: PUBLIC_URL if set, otherwise the request's own protocol
  * and host.  Behind a reverse proxy (SWAG / Cloudflare Tunnel) the app
@@ -21,6 +24,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const credentials = require('./credential-store');
 
 // ── provider configs ─────────────────────────────────────────────────────────
 // Each entry:
@@ -58,15 +62,36 @@ const PROVIDERS = {
 
 // ── provider lookup ──────────────────────────────────────────────────────────
 
+// Where each provider's credentials live in the encrypted store.
+const CREDENTIAL_NAMES = {
+  google: { clientId: 'oauth.google.client_id', clientSecret: 'oauth.google.client_secret' },
+};
+
+/**
+ * Client credentials for a provider: the encrypted store first, the matching
+ * environment variables as the fallback for installations that still configure
+ * OAuth that way.  The store wins when both are set, so a credential saved at
+ * runtime takes effect without changing (or forgetting) the container env.
+ */
+function getClientCredentials(name) {
+  const settingNames = CREDENTIAL_NAMES[name];
+  const storedId = settingNames ? credentials.get(settingNames.clientId) : null;
+  const storedSecret = settingNames ? credentials.get(settingNames.clientSecret) : null;
+  const envPrefix = name.toUpperCase();
+  return {
+    clientId: storedId || process.env[`${envPrefix}_CLIENT_ID`] || null,
+    clientSecret: storedSecret || process.env[`${envPrefix}_CLIENT_SECRET`] || null,
+  };
+}
+
 /**
  * Return the provider config plus its credentials, or null if the provider
- * is unknown or its CLIENT_ID / CLIENT_SECRET are not set.
+ * is unknown or has no client id / secret configured.
  */
 function getProvider(name) {
   const config = PROVIDERS[name];
   if (!config) return null;
-  const clientId = process.env[`${name.toUpperCase()}_CLIENT_ID`];
-  const clientSecret = process.env[`${name.toUpperCase()}_CLIENT_SECRET`];
+  const { clientId, clientSecret } = getClientCredentials(name);
   if (!clientId || !clientSecret) return null;
   return { name, ...config, clientId, clientSecret };
 }
