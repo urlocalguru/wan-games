@@ -290,6 +290,7 @@ See [docs/development.md](docs/development.md) for environment variables, port c
 - **[Architecture](docs/architecture.md)** — component diagram, data flow, database schema, GameState shape
 - **[Project Structure](docs/project-structure.md)** — annotated repository layout
 - **[Security Notes](docs/security.md)** — security model, JWT, LAN binding, offline-by-design
+- **[OAuth login](docs/oauth.md)** — Google sign-in via OAuth2
 
 **Design Documents**
 
