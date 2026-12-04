@@ -80,6 +80,12 @@ router.post('/login', async (req, res) => {
   if (!user) {
     return res.status(401).json({ error: 'Invalid username or password' });
   }
+  if (!user.password_hash) {
+    // OAuth-only account (created via Google sign-in) — it has no password
+    // to check.  Same generic 401 as a wrong password so the endpoint
+    // doesn't reveal which accounts are OAuth-only.
+    return res.status(401).json({ error: 'Invalid username or password' });
+  }
 
   try {
     const valid = await auth.verifyPassword(password, user.password_hash);

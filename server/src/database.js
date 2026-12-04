@@ -38,7 +38,7 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id           TEXT    PRIMARY KEY,
     username     TEXT    UNIQUE NOT NULL,
-    password_hash TEXT   NOT NULL,
+    password_hash TEXT,
     created_at   INTEGER NOT NULL
   );
 
@@ -61,7 +61,56 @@ db.exec(`
     joined_at  INTEGER NOT NULL,
     PRIMARY KEY (game_id, user_id)
   );
+
+  CREATE TABLE IF NOT EXISTS oauth_accounts (
+    user_id          TEXT    NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider         TEXT    NOT NULL,
+    provider_user_id TEXT    NOT NULL,
+    created_at       INTEGER NOT NULL,
+    UNIQUE (provider, provider_user_id)
+  );
 `);
+
+// ── migrate users.password_hash to nullable (OAuth users have no password) ───
+// Databases created before OAuth have password_hash NOT NULL.  Rebuild the
+// table without the constraint, preserving every row.  Runs once; afterwards
+// the PRAGMA check is a no-op and this block does nothing.
+{
+  const cols = db.prepare('PRAGMA table_info(users)').all();
+  const hashCol = cols.find((c) => c.name === 'password_hash');
+  if (hashCol && hashCol.notnull === 1) {
+    db.pragma('foreign_keys = OFF');
+    try {
+      db.exec(`
+        BEGIN;
+        ALTER TABLE users RENAME TO users_old;
+        CREATE TABLE users (
+          id            TEXT    PRIMARY KEY,
+          username      TEXT    UNIQUE NOT NULL,
+          password_hash TEXT,
+          created_at    INTEGER NOT NULL
+        );
+        INSERT INTO users (id, username, password_hash, created_at)
+          SELECT id, username, password_hash, created_at FROM users_old;
+        DROP TABLE users_old;
+        COMMIT;
+      `);
+    } catch (err) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Already rolled back — nothing to undo.
+      }
+      throw err;
+    } finally {
+      db.pragma('foreign_keys = ON');
+    }
+    const violations = db.prepare('PRAGMA foreign_key_check').all();
+    if (violations.length > 0) {
+      throw new Error(`users migration failed foreign-key check: ${JSON.stringify(violations)}`);
+    }
+  }
+}
 
 // ── prepared statements ──────────────────────────────────────────────────────
 
@@ -72,6 +121,14 @@ const stmts = {
   ),
   getUserById: db.prepare('SELECT * FROM users WHERE id = ?'),
   getUserByName: db.prepare('SELECT * FROM users WHERE username = ?'),
+
+  // OAuth linked accounts
+  getOAuthAccount: db.prepare(
+    'SELECT * FROM oauth_accounts WHERE provider = ? AND provider_user_id = ?',
+  ),
+  insertOAuthAccount: db.prepare(
+    'INSERT INTO oauth_accounts (user_id, provider, provider_user_id, created_at) VALUES (?, ?, ?, ?)',
+  ),
 
   // Games
   insertGame: db.prepare(`
@@ -139,6 +196,7 @@ module.exports = {
 
   // ── users ──
 
+  // passwordHash may be null for OAuth-only users (no local password).
   createUser(id, username, passwordHash) {
     stmts.insertUser.run(id, username, passwordHash, Date.now());
   },
@@ -149,6 +207,20 @@ module.exports = {
 
   getUserByUsername(username) {
     return stmts.getUserByName.get(username) || null;
+  },
+
+  // ── OAuth linked accounts ──
+
+  // Find the user linked to a provider identity, or null.  Used by the
+  // OAuth callback to sign an existing linked account back in.
+  getUserByOAuth(provider, providerUserId) {
+    const row = stmts.getOAuthAccount.get(provider, providerUserId);
+    if (!row) return null;
+    return stmts.getUserById.get(row.user_id) || null;
+  },
+
+  linkOAuthAccount(userId, provider, providerUserId) {
+    stmts.insertOAuthAccount.run(userId, provider, providerUserId, Date.now());
   },
 
   // ── games ──

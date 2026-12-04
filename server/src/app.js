@@ -21,6 +21,7 @@ const rateLimit = require('express-rate-limit');
 const { Server: SocketIO } = require('socket.io');
 
 const authRoutes = require('./routes/auth.routes');
+const oauthRoutes = require('./routes/oauth.routes');
 const gameRoutes = require('./routes/game.routes');
 const helpRoutes = require('./routes/help.routes');
 const socketHandler = require('./socket-handler');
@@ -50,9 +51,13 @@ function createServer() {
     });
     app.use('/api/auth/login', authLimiter);
     app.use('/api/auth/register', authLimiter);
+    app.use('/api/auth/:provider/callback', authLimiter);
   }
 
   app.use('/api/auth', authRoutes);
+  // Mounted AFTER authRoutes on purpose: oauth.routes has a GET /:provider
+  // catch-all, and authRoutes must win for /me, /login and /register first.
+  app.use('/api/auth', oauthRoutes);
   // Help routes are mounted before gameRoutes so /types/:type/help matches
   // before falling through to the broader /api/games router.
   app.use('/api/games/types', helpRoutes);
