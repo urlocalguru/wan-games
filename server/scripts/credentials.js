@@ -3,6 +3,7 @@
  *
  *   npm run credential -- list
  *   npm run credential -- set <name>      (value read from stdin)
+ *   npm run credential -- rotate          (re-encrypt everything under the current key)
  *   npm run credential -- delete <name>
  *
  * The value is read from stdin rather than argv so secrets never land in shell
@@ -12,6 +13,10 @@
  *
  * SECRET_STORE_KEY must be set to the same key the server runs with.  Until the
  * admin portal lands, this is how credentials get into the store.
+ *
+ * Rotating SECRET_STORE_KEY: set the new key in SECRET_STORE_KEY, put the old
+ * one in SECRET_STORE_KEY_PREVIOUS, then run `rotate`.  Every row is rewritten
+ * under the new key; after that SECRET_STORE_KEY_PREVIOUS can be removed.
  */
 
 'use strict';
@@ -21,6 +26,7 @@ const store = require('../src/credential-store');
 const USAGE = `Usage:
   npm run credential -- list
   npm run credential -- set <name>      (value read from stdin)
+  npm run credential -- rotate          (re-encrypt everything under SECRET_STORE_KEY)
   npm run credential -- delete <name>
 
 Names currently used: oauth.google.client_id, oauth.google.client_secret`;
@@ -72,6 +78,26 @@ async function main() {
     }
     store.set(name, value);
     console.log(`Stored ${name}.`);
+    return;
+  }
+
+  if (command === 'rotate') {
+    const results = store.rotate();
+    if (results.length === 0) {
+      console.log('No credentials stored — nothing to rotate.');
+      return;
+    }
+    const rewritten = results.filter((result) => result.reencrypted).length;
+    console.log(
+      `Re-encrypted ${rewritten} of ${results.length} credentials under ` +
+        `SECRET_STORE_KEY version ${results[0].key_version}.`,
+    );
+    if (rewritten === results.length) {
+      console.log(
+        'Every stored credential now opens with the current key; ' +
+          'SECRET_STORE_KEY_PREVIOUS can be removed.',
+      );
+    }
     return;
   }
 

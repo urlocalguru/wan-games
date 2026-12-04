@@ -20,6 +20,8 @@ All of these can live in `.env` at the repo root.  The `npm run dev` and `npm st
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | *(unset)* | Google OAuth credentials; credentials saved in the encrypted store take precedence |
 | `SECRET_STORE_KEY` | *(unset)* | 32-byte hex or base64 key encrypting credentials kept in SQLite |
 | `SECRET_STORE_KEY_VERSION` | `1` | Key version recorded with newly stored credentials |
+| `SECRET_STORE_KEY_PREVIOUS` | *(unset)* | Old key kept during a rotation so stored credentials still decrypt; remove after `npm run credential -- rotate` |
+| `TRUST_PROXY` | *(unset)* | Number of reverse-proxy hops to trust for the client IP (`1` for SWAG, `2` with Cloudflare Tunnel in front); unset ignores `X-Forwarded-For` |
 | `NODE_ENV` | *(unset)* | Set to `development` to suppress the "bound to all interfaces" startup warning |
 
 ## Changing the port

@@ -31,6 +31,8 @@
     missing_code: 'Sign-in was interrupted (missing code). Please try again.',
     token_exchange_failed: 'Could not complete sign-in with the provider. Please try again.',
     oauth_failed: 'Sign-in failed. Please try again.',
+    profile_incomplete:
+      'Your provider profile is missing a stable account id, so it cannot be linked. Please try again later.',
     account_create_failed: 'Could not create your account. Please try again.',
   };
 

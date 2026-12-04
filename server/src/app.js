@@ -17,8 +17,9 @@ const http = require('http');
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
-const rateLimit = require('express-rate-limit');
 const { Server: SocketIO } = require('socket.io');
+
+const { createAuthLimiters } = require('./rate-limits');
 
 const authRoutes = require('./routes/auth.routes');
 const oauthRoutes = require('./routes/oauth.routes');
@@ -28,11 +29,36 @@ const socketHandler = require('./socket-handler');
 const gameRegistry = require('./game-registry');
 
 /**
+ * Number of reverse-proxy hops to trust (TRUST_PROXY).  Behind SWAG — or SWAG
+ * plus Cloudflare Tunnel — the socket address is the proxy, so req.ip is the
+ * proxy and every user shares one address.  Set TRUST_PROXY to the hop count:
+ * 1 when the proxy talks to the app directly, 2 when Cloudflare Tunnel sits in
+ * front of SWAG.
+ *
+ * Left unset, X-Forwarded-For is ignored on purpose: without a proxy in front,
+ * a client could otherwise spoof its address and dodge the rate limiter.
+ */
+function configureTrustProxy(app) {
+  const raw = String(process.env.TRUST_PROXY || '').trim();
+  if (!raw) return;
+
+  const hops = Number(raw);
+  if (!Number.isInteger(hops) || hops < 1 || hops > 10) {
+    throw new Error(
+      `TRUST_PROXY must be a whole number of proxy hops between 1 and 10, got "${raw}"`,
+    );
+  }
+  app.set('trust proxy', hops);
+}
+
+/**
  * Build the Express app and Socket.io server.
  * @returns {{ app, httpServer, io }}
  */
 function createServer() {
   const app = express();
+
+  configureTrustProxy(app);
 
   app.use(helmet({ contentSecurityPolicy: false }));
 
@@ -42,16 +68,13 @@ function createServer() {
   app.use(cors({ origin: '*', credentials: true }));
 
   if (process.env.NODE_ENV !== 'test') {
-    const authLimiter = rateLimit({
-      windowMs: 15 * 60 * 1000,
-      max: 20,
-      standardHeaders: true,
-      legacyHeaders: false,
-      message: { error: 'Too many attempts, please try again later' },
-    });
-    app.use('/api/auth/login', authLimiter);
-    app.use('/api/auth/register', authLimiter);
-    app.use('/api/auth/:provider/callback', authLimiter);
+    // Login is limited per account + client IP so a shared proxy address does
+    // not lock every user out; the coarse per-IP ceiling bounds spraying many
+    // usernames from one address.  See rate-limits.js.
+    const { loginLimiter, ipLimiter } = createAuthLimiters();
+    app.use('/api/auth/login', loginLimiter, ipLimiter);
+    app.use('/api/auth/register', ipLimiter);
+    app.use('/api/auth/:provider/callback', ipLimiter);
   }
 
   app.use('/api/auth', authRoutes);

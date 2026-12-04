@@ -26,6 +26,19 @@
 const crypto = require('crypto');
 const credentials = require('./credential-store');
 
+/**
+ * Raised when a provider's profile has no usable stable user id.  Linking an
+ * identity needs the id the provider assigns to the account; without one there
+ * is nothing to link against, and every such profile would collide on the same
+ * "undefined" identity and share one account.
+ */
+class InvalidProfileError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'InvalidProfileError';
+  }
+}
+
 // ── provider configs ─────────────────────────────────────────────────────────
 // Each entry:
 //   label            — display name shown on the login button
@@ -49,7 +62,7 @@ const PROVIDERS = {
     userinfoHeaders: (accessToken) => ({ Authorization: `Bearer ${accessToken}` }),
     normalize(profile) {
       return {
-        providerUserId: String(profile.sub),
+        providerUserId: profile.sub ? String(profile.sub) : null,
         displayName: profile.name || profile.email || 'Google User',
         email: profile.email || null,
       };
@@ -161,6 +174,22 @@ async function exchangeCode(provider, req, code) {
   return res.json();
 }
 
+/**
+ * Normalise a provider profile and refuse one that carries no stable user id.
+ * "undefined" / "null" strings are rejected too: a buggy normaliser that
+ * stringifies a missing field must not turn into a shared account.
+ */
+function normalizeProfile(provider, raw) {
+  const profile = provider.normalize(raw);
+  const id = profile && profile.providerUserId;
+  if (typeof id !== 'string' || id.trim() === '' || id === 'undefined' || id === 'null') {
+    throw new InvalidProfileError(
+      `${provider.name} returned a profile without a stable account id — refusing to create or link an identity`,
+    );
+  }
+  return { ...profile, providerUserId: id.trim() };
+}
+
 async function fetchProfile(provider, accessToken) {
   const headers = provider.userinfoHeaders
     ? provider.userinfoHeaders(accessToken, provider.clientId)
@@ -171,7 +200,7 @@ async function fetchProfile(provider, accessToken) {
     const text = await res.text().catch(() => '');
     throw new Error(`userinfo fetch failed (${res.status}): ${text.slice(0, 200)}`);
   }
-  return provider.normalize(await res.json());
+  return normalizeProfile(provider, await res.json());
 }
 
 // ── username derivation ──────────────────────────────────────────────────────
@@ -210,6 +239,7 @@ function deriveUsername(displayName, isTaken) {
 
 module.exports = {
   PROVIDERS,
+  InvalidProfileError,
   getProvider,
   getConfiguredProviders,
   getRedirectUri,

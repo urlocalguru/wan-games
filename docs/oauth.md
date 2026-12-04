@@ -47,10 +47,11 @@ variables second, so a value saved in the database wins over the one in
 | `oauth.google.client_secret` | `GOOGLE_CLIENT_SECRET` |
 
 The store encrypts each value with AES-256-GCM under `SECRET_STORE_KEY`
-(32 bytes, hex or base64; `SECRET_STORE_KEY_VERSION` defaults to `1`). Every
-row has its own random IV and is authenticated against its setting name, so a
-ciphertext copied to another setting fails to decrypt instead of being used in
-the wrong slot.
+(32 bytes, hex or base64). Every row has its own random IV and is authenticated
+against its setting name, so a ciphertext copied to another setting fails to
+decrypt instead of being used in the wrong slot. `SECRET_STORE_KEY_VERSION`
+defaults to `1` and is recorded on each row as bookkeeping; the authentication
+tag, not the version number, is what decides which key opens a row.
 
 Until the admin portal lands, use the CLI to seed values — it reads the value
 from stdin so the secret never appears in the process list or shell history:
@@ -63,7 +64,32 @@ npm run credential -- list
 npm run credential -- delete oauth.google.client_secret
 ```
 
-Losing `SECRET_STORE_KEY` makes stored credentials unreadable. The server
+### Rotating `SECRET_STORE_KEY`
+
+Rotation works without downtime and without re-saving credentials by hand:
+
+1. Put the **old** key in `SECRET_STORE_KEY_PREVIOUS`, put the **new** key in
+   `SECRET_STORE_KEY`, and raise `SECRET_STORE_KEY_VERSION` (optional, but it
+   keeps the recorded version meaningful).
+2. Restart, then re-encrypt every row:
+
+   ```bash
+   cd server
+   npm run credential -- rotate
+   ```
+
+   Rows also re-encrypt themselves the first time they are read, so sign-in
+   keeps working even before the command runs. `rotate` does the whole store at
+   once and exits non-zero if any row cannot be rewritten.
+3. Remove `SECRET_STORE_KEY_PREVIOUS` and restart. Every row now opens with the
+   new key only.
+
+A row that no configured key can open is reported — the server answers the
+OAuth endpoints with a JSON 503 and the CLI prints the failing credential —
+rather than being treated as absent.
+
+Losing both keys, or replacing `SECRET_STORE_KEY` without keeping the old one in
+`SECRET_STORE_KEY_PREVIOUS`, makes stored credentials unreadable. The server
 reports the decryption failure rather than silently falling back to the
 environment, so a wrong or missing key cannot quietly sign anyone in with
 credentials the operator thought they had replaced.
@@ -89,7 +115,13 @@ credentials the operator thought they had replaced.
 - OAuth users have a `NULL` password hash; password login for such an
   account is rejected with the generic 401 (it has no password to check).
 - Linked identities live in the `oauth_accounts` table
-  (`provider`, `provider_user_id`, `user_id`).
-- The auth rate limiter counts per IP as the app sees it; behind a reverse
-  proxy all users share the proxy's IP unless `trust proxy` is configured
-  (not changed in this pass).
+  (`provider`, `provider_user_id`, `user_id`). A provider profile without a
+  stable account id is rejected (`/#oauth_error=profile_incomplete`) instead of
+  being linked, so an id-less profile can never become a shared account.
+- Rate limiting: login failures are limited per account + client IP (20 per
+  15 minutes), so one person's wrong passwords never lock out everyone else
+  sharing a proxy address. A coarser per-IP ceiling (100 failures per 15
+  minutes) still bounds spraying attempts across many usernames, and successful
+  requests are not counted. Set `TRUST_PROXY` to the proxy hop count (`1` for
+  SWAG talking to the app, `2` with Cloudflare Tunnel in front of SWAG) so the
+  per-IP ceiling sees real client addresses instead of the proxy's.

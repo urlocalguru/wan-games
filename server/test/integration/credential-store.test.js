@@ -23,6 +23,7 @@ let oauth;
 const MANAGED_ENV = [
   'SECRET_STORE_KEY',
   'SECRET_STORE_KEY_VERSION',
+  'SECRET_STORE_KEY_PREVIOUS',
   'GOOGLE_CLIENT_ID',
   'GOOGLE_CLIENT_SECRET',
 ];
@@ -177,12 +178,6 @@ describe('with SECRET_STORE_KEY set', () => {
     expect(() => store.get('oauth.google.client_id')).toThrow(/SECRET_STORE_KEY is not set/);
   });
 
-  test('fails to decrypt a row from another key version', () => {
-    store.set('oauth.google.client_id', 'value');
-    process.env.SECRET_STORE_KEY_VERSION = '2';
-    expect(() => store.get('oauth.google.client_id')).toThrow(/key version 1/);
-  });
-
   test('binds a ciphertext to its setting name', () => {
     store.set('oauth.google.client_id', 'value');
     const row = database.getEncryptedSetting('oauth.google.client_id');
@@ -198,6 +193,117 @@ describe('with SECRET_STORE_KEY set', () => {
 
     expect(store.get('oauth.google.client_id')).toBe('value');
     expect(() => store.get('oauth.google.client_secret')).toThrow();
+  });
+});
+
+// ── key rotation ─────────────────────────────────────────────────────────────
+
+describe('SECRET_STORE_KEY rotation', () => {
+  const NEW_KEY_HEX = crypto.randomBytes(32).toString('hex');
+
+  test('a version bump alone re-encrypts rows written under the same key', () => {
+    process.env.SECRET_STORE_KEY = KEY_HEX;
+    store.set('oauth.google.client_id', 'value');
+    const before = database.getEncryptedSetting('oauth.google.client_id');
+    expect(before.key_version).toBe(1);
+
+    process.env.SECRET_STORE_KEY_VERSION = '2';
+    expect(store.get('oauth.google.client_id')).toBe('value');
+
+    const after = database.getEncryptedSetting('oauth.google.client_id');
+    expect(after.key_version).toBe(2);
+    expect(after.ciphertext.equals(before.ciphertext)).toBe(false);
+    // Already rewritten, so it reads without any previous key.
+    expect(store.get('oauth.google.client_id')).toBe('value');
+  });
+
+  test('rotates to a new key through SECRET_STORE_KEY_PREVIOUS and can retire it', () => {
+    process.env.SECRET_STORE_KEY = KEY_HEX;
+    store.set('oauth.google.client_secret', 'old-secret');
+
+    process.env.SECRET_STORE_KEY = NEW_KEY_HEX;
+    process.env.SECRET_STORE_KEY_VERSION = '2';
+    process.env.SECRET_STORE_KEY_PREVIOUS = KEY_HEX;
+
+    expect(store.get('oauth.google.client_secret')).toBe('old-secret');
+    expect(database.getEncryptedSetting('oauth.google.client_secret').key_version).toBe(2);
+
+    // The old key can go: the row was rewritten under the new one on read.
+    delete process.env.SECRET_STORE_KEY_PREVIOUS;
+    expect(store.get('oauth.google.client_secret')).toBe('old-secret');
+  });
+
+  test('re-encrypts a stale row once, not on every read', () => {
+    process.env.SECRET_STORE_KEY = KEY_HEX;
+    store.set('oauth.google.client_id', 'value');
+
+    process.env.SECRET_STORE_KEY = NEW_KEY_HEX;
+    process.env.SECRET_STORE_KEY_PREVIOUS = KEY_HEX;
+
+    expect(store.get('oauth.google.client_id')).toBe('value');
+    const afterFirstRead = database.getEncryptedSetting('oauth.google.client_id');
+    expect(store.get('oauth.google.client_id')).toBe('value');
+    const afterSecondRead = database.getEncryptedSetting('oauth.google.client_id');
+
+    expect(afterSecondRead.ciphertext.equals(afterFirstRead.ciphertext)).toBe(true);
+    expect(afterSecondRead.iv.equals(afterFirstRead.iv)).toBe(true);
+  });
+
+  test('a key swap without a version bump still rotates', () => {
+    process.env.SECRET_STORE_KEY = KEY_HEX;
+    store.set('oauth.google.client_id', 'value');
+
+    process.env.SECRET_STORE_KEY = NEW_KEY_HEX;
+    process.env.SECRET_STORE_KEY_PREVIOUS = KEY_HEX;
+    expect(store.get('oauth.google.client_id')).toBe('value');
+
+    delete process.env.SECRET_STORE_KEY_PREVIOUS;
+    expect(store.get('oauth.google.client_id')).toBe('value');
+  });
+
+  test('rotate() rewrites every stored credential in one pass', () => {
+    process.env.SECRET_STORE_KEY = KEY_HEX;
+    store.set('oauth.google.client_id', 'id-value');
+    store.set('oauth.google.client_secret', 'secret-value');
+
+    process.env.SECRET_STORE_KEY = NEW_KEY_HEX;
+    process.env.SECRET_STORE_KEY_VERSION = '3';
+    process.env.SECRET_STORE_KEY_PREVIOUS = KEY_HEX;
+
+    const results = store.rotate();
+    expect(results.map((result) => result.name)).toEqual([
+      'oauth.google.client_id',
+      'oauth.google.client_secret',
+    ]);
+    expect(results.every((result) => result.reencrypted)).toBe(true);
+    expect(results.every((result) => result.key_version === 3)).toBe(true);
+
+    delete process.env.SECRET_STORE_KEY_PREVIOUS;
+    expect(store.get('oauth.google.client_id')).toBe('id-value');
+    expect(store.get('oauth.google.client_secret')).toBe('secret-value');
+  });
+
+  test('rotate() reports a row that no configured key can open', () => {
+    process.env.SECRET_STORE_KEY = KEY_HEX;
+    store.set('oauth.google.client_id', 'value');
+
+    process.env.SECRET_STORE_KEY = NEW_KEY_HEX;
+    process.env.SECRET_STORE_KEY_PREVIOUS = crypto.randomBytes(32).toString('hex');
+
+    expect(() => store.rotate()).toThrow(/could not be decrypted/);
+    expect(() => store.get('oauth.google.client_id')).toThrow(/could not be decrypted/);
+  });
+
+  test('names SECRET_STORE_KEY_PREVIOUS when that variable is malformed', () => {
+    process.env.SECRET_STORE_KEY = KEY_HEX;
+    store.set('oauth.google.client_id', 'value');
+
+    process.env.SECRET_STORE_KEY = NEW_KEY_HEX;
+    process.env.SECRET_STORE_KEY_PREVIOUS = 'not-a-key';
+
+    expect(() => store.get('oauth.google.client_id')).toThrow(
+      /SECRET_STORE_KEY_PREVIOUS must be 32 bytes/,
+    );
   });
 });
 

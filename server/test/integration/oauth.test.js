@@ -262,4 +262,40 @@ describe('GET /api/auth/:provider/callback', () => {
       .send({ username: me.body.username, password: 'anything123' })
       .expect(401);
   });
+
+  test('rejects a profile with no stable user id instead of linking "undefined"', async () => {
+    mockProfile = { name: 'Ghost', email: 'ghost@example.com' };
+
+    const { state, cookie } = await startOAuth();
+    const res = await callback({ state, cookie });
+    expect(res.headers.location).toBe('/#oauth_error=profile_incomplete');
+
+    const db = require('../../src/database');
+    expect(db.db.prepare('SELECT COUNT(*) AS n FROM oauth_accounts').get().n).toBe(0);
+    expect(db.db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(0);
+  });
+
+  test('two id-less profiles never share an account, and a real one still signs in', async () => {
+    const db = require('../../src/database');
+
+    mockProfile = {};
+    const first = await startOAuth();
+    expect((await callback(first)).headers.location).toBe('/#oauth_error=profile_incomplete');
+
+    mockProfile = { name: 'Someone Else', sub: null };
+    const second = await startOAuth();
+    expect((await callback(second)).headers.location).toBe('/#oauth_error=profile_incomplete');
+
+    expect(db.db.prepare('SELECT COUNT(*) AS n FROM oauth_accounts').get().n).toBe(0);
+    expect(db.db.prepare('SELECT COUNT(*) AS n FROM users').get().n).toBe(0);
+
+    mockProfile = { sub: 'google-777', name: 'Robin', email: 'robin@example.com' };
+    const third = await startOAuth();
+    const token = tokenFromRedirect((await callback(third)).headers.location);
+    const me = await server.api
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    expect(me.body.username).toBe('Robin');
+  });
 });

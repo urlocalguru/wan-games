@@ -193,7 +193,11 @@ router.get(
       return res.redirect(`/#token=${encodeURIComponent(token)}`);
     } catch (err) {
       console.error(`[oauth] ${provider.name} callback error:`, err);
-      return errorRedirect(req, res, 'oauth_failed');
+      return errorRedirect(
+        req,
+        res,
+        err instanceof oauth.InvalidProfileError ? 'profile_incomplete' : 'oauth_failed',
+      );
     }
   }),
 );
